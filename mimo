@@ -1,0 +1,109 @@
+from typing import TypedDict
+from langgraph.graph import StateGraph, END
+import random
+
+# ==========================================
+# 1. 定义状态字典 (State): 用于在各个 Agent 之间传递上下文
+# ==========================================
+class BIState(TypedDict):
+    user_query: str        # 用户输入的自然语言需求
+    schema_context: str    # RAG检索到的表结构上下文
+    sql_query: str         # 生成的SQL语句
+    execution_error: str   # SQL执行报错信息（用于自愈机制）
+    data_result: dict      # 数据库返回的数据结果
+    final_report: str      # 最终的分析报告
+
+# ==========================================
+# 2. 定义各个智能体节点 (Agents / Nodes)
+# ==========================================
+
+def semantic_planner(state: BIState) -> BIState:
+    """语义解析智能体：解析意图并检索表结构 (RAG)"""
+    print(f"🕵️ [Planner] 正在解析需求: {state['user_query']}")
+    # 模拟 RAG 检索 schema
+    return {"schema_context": "Table: sales_data (date, region, revenue, user_id)"}
+
+def sql_coder(state: BIState) -> BIState:
+    """SQL执行与自愈智能体：编写与修复SQL"""
+    error = state.get("execution_error")
+    if error:
+        print(f"🛠️ [Coder-SelfHealing] 发现错误 '{error}'，正在反思并重写 SQL...")
+        sql = "SELECT region, SUM(revenue) FROM sales_data GROUP BY region; -- 修复后的SQL"
+    else:
+        print("💻 [Coder] 正在根据 Schema 生成初始 SQL...")
+        sql = "SELECT region, SUM(revenue) FROM sales_data;" # 故意写个可能报错的简单SQL
+    return {"sql_query": sql}
+
+def execute_sql_sandbox(state: BIState) -> BIState:
+    """沙盒执行器：模拟数据库执行，加入随机报错以演示自愈流"""
+    sql = state.get("sql_query")
+    print(f"⚙️ [Sandbox] 正在执行: {sql}")
+    
+    # 模拟：30% 的概率执行失败，触发自愈
+    if random.random() < 0.3 and not state.get("execution_error"):
+        print("❌ [Sandbox] 数据库执行报错！")
+        return {"execution_error": "Syntax Error: missing GROUP BY clause"}
+    
+    print("✅ [Sandbox] 数据提取成功！")
+    # 清空错误并返回模拟数据
+    return {"execution_error": "", "data_result": {"华东": 50000, "华南": 32000}}
+
+def analyst_agent(state: BIState) -> BIState:
+    """数理分析智能体：利用代码解释器分析数据并生成洞察"""
+    data = state.get("data_result")
+    print("📊 [Analyst] 正在运行 Python Code Interpreter 分析数据趋势...")
+    report = f"分析洞察：华东区营收达到 {data.get('华东')}，环比增长显著，建议加大华南区营销投入。"
+    return {"final_report": report}
+
+def compliance_reporter(state: BIState) -> BIState:
+    """合规与摘要智能体：权限校验与最终排版"""
+    print("🛡️ [Reporter] 正在进行数据脱敏与邮件格式排版...")
+    final_text = f"【机密|内部决策参考】\n{state.get('final_report')}"
+    return {"final_report": final_text}
+
+# ==========================================
+# 3. 定义条件边 (Conditional Edges): 控制自愈循环逻辑
+# ==========================================
+def check_sql_execution(state: BIState) -> str:
+    """路由逻辑：如果报错就退回给Coder重写，如果成功就交给分析师"""
+    if state.get("execution_error"):
+        return "sql_coder" # 触发自愈循环
+    return "analyst_agent" # 进入下一步
+
+# ==========================================
+# 4. 构建并编译图 (Graph Compilation)
+# ==========================================
+workflow = StateGraph(BIState)
+
+# 添加节点
+workflow.add_node("semantic_planner", semantic_planner)
+workflow.add_node("sql_coder", sql_coder)
+workflow.add_node("execute_sql_sandbox", execute_sql_sandbox)
+workflow.add_node("analyst_agent", analyst_agent)
+workflow.add_node("compliance_reporter", compliance_reporter)
+
+# 构建边（逻辑流向）
+workflow.set_entry_point("semantic_planner")
+workflow.add_edge("semantic_planner", "sql_coder")
+workflow.add_edge("sql_coder", "execute_sql_sandbox")
+
+# 核心：添加条件路由（实现了方案中提到的“反思与自我修正”）
+workflow.add_conditional_edges("execute_sql_sandbox", check_sql_execution)
+
+workflow.add_edge("analyst_agent", "compliance_reporter")
+workflow.add_edge("compliance_reporter", END)
+
+# 编译应用
+app = workflow.compile()
+
+# ==========================================
+# 5. 模拟运行 (Test Run)
+# ==========================================
+if __name__ == "__main__":
+    initial_state = {"user_query": "帮我看看上周各区域的营收情况有什么异常？", "execution_error": ""}
+    
+    # 运行 Agent 流程
+    print("🚀 --- 流程开始 ---")
+    final_state = app.invoke(initial_state)
+    print("\n📩 --- 最终输出结果 ---")
+    print(final_state["final_report"])
